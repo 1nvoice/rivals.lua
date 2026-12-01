@@ -1,7 +1,7 @@
 --!strict
 -- RIVALS - Mira assistida + visualizacao da posicao dos outros jogadores + menu remodelada (Luau)
 -- loadstring(game:HttpGet("https://raw.githubusercontent.com/1nvoice/rivals.lua/main/siem_hub.lua"))()
--- Build: executor Roblox com Drawing, loadstring, isfile/readfile/writefile (protegidos com pcall).
+-- Menu abre no load. RightShift abre/fecha. Mira bindada em E. Binds remapeaveis no tab Binds.
 
 local Players          = game:GetService("Players")
 local RunService       = game:GetService("RunService")
@@ -13,6 +13,7 @@ local LocalPlayer = Players.LocalPlayer
 while not LocalPlayer do task.wait(0.1); LocalPlayer = Players.LocalPlayer end
 
 local CONFIG_PATH = "rivals_menu.json"
+local CONFIG_VERSION = 2
 
 -- ================= defaults =================
 local function deepClone(t)
@@ -24,6 +25,7 @@ local function deepClone(t)
 end
 
 local Defaults = {
+    Version = CONFIG_VERSION,
     Aim = {
         Enabled     = true,
         Mode        = "Hold",          -- "Hold" | "Toggle"
@@ -48,8 +50,8 @@ local Defaults = {
         MaxDistance = 2000.0,
     },
     Binds = {
-        Menu             = "Insert",
-        Aim              = "MouseButton2",   -- segurar (modo Hold)
+        Menu             = "RightShift",
+        Aim              = "E",              -- tecla do aimlock (Hold)
         ToggleAim        = "P",              -- ligar/desligar (modo Toggle)
         ToggleAimAssist  = "F1",
         ToggleESP        = "F2",
@@ -86,7 +88,14 @@ local function loadConfig()
             return HttpService:JSONDecode(readfile(CONFIG_PATH))
         end
     end)
-    if ok and type(data) == "table" then mergeInto(Settings, data) end
+    -- config velho (sem Version nova) -> ignora e usa defaults, para aposentar binds antigas
+    if ok and type(data) == "table" and data.Version == CONFIG_VERSION then
+        mergeInto(Settings, data)
+    else
+        pcall(function()
+            if isfile and delfile and isfile(CONFIG_PATH) then delfile(CONFIG_PATH) end
+        end)
+    end
 end
 
 local function saveConfig()
@@ -428,22 +437,7 @@ end
 RunService:BindToRenderStep("RivalsFOV", Enum.RenderPriority.Camera.Value + 3, renderFOV)
 
 -- ================= menu =================
-    Binds = {
-        Menu             = "RightShift",
-        Aim              = "E",              -- tecla do aimlock (Hold)
-        ToggleAim        = "P",              -- ligar/desligar (modo Toggle)
-        ToggleAimAssist  = "F1",
-        ToggleESP        = "F2",
-        Save             = "F3",
-    },"oldString">
-    Binds = {
-        Menu             = "Insert",
-        Aim              = "MouseButton2",   -- segurar (modo Hold)
-        ToggleAim        = "P",              -- ligar/desligar (modo Toggle)
-        ToggleAimAssist  = "F1",
-        ToggleESP        = "F2",
-        Save             = "F3",
-    },
+local Menu = { open = true, x = 60, y = 60, w = 300, rowH = 24, drag = false, dragX = 0, dragY = 0, tab = "Mira", }
 local captureBind = nil
 
 local mSq, mSqN = {}, 0
@@ -574,10 +568,8 @@ local function renderTab(y, w)
         end
         mText(Menu.x + 14, y + 2, "clique numa bind e aperte a tecla. ESC cancela.", ColDim, 11); y += rowH
     elseif Menu.tab == "Config" then
-        -- Save
         mSquare(Menu.x + 8, y, w - 16, rowH - 4, ColSave, true); mText(Menu.x + 14, y + 5, "Salvar config", ColText, 13)
         registerHit(Menu.x + 8, y, w - 16, rowH - 4, function() saveConfig() end); y += rowH
-        -- Reset
         mSquare(Menu.x + 8, y, w - 16, rowH - 4, ColBtn, true); mText(Menu.x + 14, y + 5, "Resetar padrao", ColText, 13)
         registerHit(Menu.x + 8, y, w - 16, rowH - 4, function() mergeInto(Settings, deepClone(DefaultsCopy)) end); y += rowH
         mText(Menu.x + 14, y + 4, "Arquivo: " .. CONFIG_PATH, ColDim, 11); y += rowH
@@ -621,7 +613,7 @@ local function renderMenu()
         local contentY = ty + tabH + 6
         local endY = renderTab(contentY, w)
         local totalH = (endY - Menu.y) + 6
-        mSquare(Menu.x, Menu.y, w, totalH, ColAccent, false, 1)   -- outer outline (drawn last)
+        mSquare(Menu.x, Menu.y, w, totalH, ColAccent, false, 1)
     end
     for i = mSqN + 1, #mSq do mSq[i].Visible = false end
     for i = mTxN + 1, #mTx do mTx[i].Visible = false end
@@ -631,7 +623,6 @@ RunService:BindToRenderStep("RivalsMenu", Enum.RenderPriority.Camera.Value + 4, 
 
 -- ================= input wiring =================
 UserInputService.InputBegan:Connect(function(input, _gameProcessed)
-    -- rebind capture takes priority
     if captureBind ~= nil then
         if input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode == Enum.KeyCode.Escape then
             captureBind = nil; return
@@ -651,7 +642,6 @@ UserInputService.InputBegan:Connect(function(input, _gameProcessed)
         aimToggled = not aimToggled
     end
 
-    -- menu clicks
     if Menu.open and input.UserInputType == Enum.UserInputType.MouseButton1 then
         local m = mousePos()
         for _, h in ipairs(hitboxes) do
