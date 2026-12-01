@@ -16,7 +16,7 @@ while not LocalPlayer do task.wait(0.1); LocalPlayer = Players.LocalPlayer end
 -- Ative depois de subir o keygen e gerar sua key.
 local KEY_GATE = {
     enabled = false,                      -- mude pra true quando o backend estiver no ar
-    api     = "http://127.0.0.1:3000",     -- endereco do keygen/server.js
+    api     = "http://127.0.0.1:3000",     -- endereco do keygen/server.ps1
     key     = "",                         -- cole aqui a key gerada
 }
 
@@ -48,7 +48,7 @@ if KEY_GATE.enabled then
 end
 
 local CONFIG_PATH = "rivals_menu.json"
-local CONFIG_VERSION = 2
+local CONFIG_VERSION = 3
 
 -- ================= defaults =================
 local function deepClone(t)
@@ -65,24 +65,27 @@ local Defaults = {
         Enabled     = true,
         Mode        = "Hold",          -- "Hold" | "Toggle"
         TargetPart  = "Head",          -- "Head" | "HumanoidRootPart" | "Torso"
+        Priority    = "Crosshair",     -- "Crosshair" | "Distance"
         FOV         = 120.0,
         Smoothing   = 0.35,            -- 0.01..1
+        Prediction  = 0.12,            -- segundos de antecipacao (lead de alvo em movimento)
         MaxDistance = 1000.0,
         TeamCheck   = true,
         WallCheck   = true,
         ShowFOV     = true,
     },
     ESP = {
-        Enabled     = true,
-        Boxes       = true,
-        Names       = true,
-        Distance    = true,
-        Health      = true,
-        HealthBar   = true,
-        Tracers     = false,
-        TeamColor   = true,
-        TeamCheck   = false,
-        MaxDistance = 2000.0,
+        Enabled        = true,
+        BoxStyle       = "Corner",     -- "Full" | "Corner"
+        Names          = true,
+        Distance       = true,
+        Health         = true,
+        HealthBar      = true,
+        Tracers        = false,
+        Offscreen      = true,
+        TeamColor      = true,
+        TeamCheck      = false,
+        MaxDistance    = 2000.0,
     },
     Binds = {
         Menu             = "RightShift",
@@ -99,6 +102,8 @@ local Settings     = deepClone(Defaults)
 
 local TARGET_PARTS = { "Head", "HumanoidRootPart", "Torso" }
 local MODES        = { "Hold", "Toggle" }
+local PRIORITIES   = { "Crosshair", "Distance" }
+local BOXSTYLES    = { "Full", "Corner" }
 local TABS         = { "Mira", "ESP", "Binds", "Config" }
 local BIND_NAMES   = { "Menu", "Aim", "ToggleAim", "ToggleAimAssist", "ToggleESP", "Save" }
 local BIND_LABELS  = {
@@ -123,7 +128,6 @@ local function loadConfig()
             return HttpService:JSONDecode(readfile(CONFIG_PATH))
         end
     end)
-    -- config velho (sem Version nova) -> ignora e usa defaults, para aposentar binds antigas
     if ok and type(data) == "table" and data.Version == CONFIG_VERSION then
         mergeInto(Settings, data)
     else
@@ -214,9 +218,13 @@ local function teamColor(player, fallback)
 end
 
 local function getTargetPart(character)
-    if Settings.Aim.TargetPart == "Head" then
+    local pref = Settings.Aim.TargetPart
+    if pref == "Head" then
         local head = character:FindFirstChild("Head")
         if head and head:IsA("BasePart") then return head end
+    elseif pref == "Torso" then
+        local torso = character:FindFirstChild("UpperTorso") or character:FindFirstChild("Torso")
+        if torso and torso:IsA("BasePart") then return torso end
     end
     local root = getRoot(character)
     if root then return root end
@@ -234,7 +242,9 @@ local function isVisible(origin, part, character)
     local mine = LocalPlayer.Character
     if mine then ignore[#ignore + 1] = mine end
     rayParams.FilterDescendantsInstances = ignore
-    local result = Workspace:Raycast(origin, part.Position - origin, rayParams)
+    local delta = part.Position - origin
+    if delta.Magnitude < 0.1 then return true end
+    local result = Workspace:Raycast(origin, delta, rayParams)
     if result == nil then return true end
     local hit = result.Instance
     if hit == part then return true end
@@ -244,25 +254,37 @@ end
 
 -- ================= aim =================
 local aimToggled = false
+local currentTarget: BasePart? = nil
+local lastAimClock = os.clock()
 
 local function findAimTarget(camera)
-    local camPos   = camera.CFrame.Position
-    local center   = camera.ViewportSize / 2
-    local bestPart, bestScore = nil, math.huge
+    local camPos  = camera.CFrame.Position
+    local center  = camera.ViewportSize / 2
+    local bestPart: BasePart? = nil
+    local bestScore = math.huge
+    local bestDist = math.huge
+    local byDistance = Settings.Aim.Priority == "Distance"
+
     for _, player in ipairs(Players:GetPlayers()) do
         if player ~= LocalPlayer and not isTeammate(player, Settings.Aim.TeamCheck) then
             local character = player.Character
             if character and isAlive(character) then
                 local part = getTargetPart(character)
                 if part then
-                    local worldPos = part.Position
-                    if (worldPos - camPos).Magnitude <= Settings.Aim.MaxDistance then
-                        local screen, onScreen = camera:WorldToViewportPoint(worldPos)
+                    local predicted = part.Position + (part.AssemblyLinearVelocity or Vector3.zero) * Settings.Aim.Prediction
+                    local worldDist = (predicted - camPos).Magnitude
+                    if worldDist <= Settings.Aim.MaxDistance then
+                        local screen, onScreen = camera:WorldToViewportPoint(predicted)
                         if onScreen and screen.Z > 0 then
                             local px = (Vector2.new(screen.X, screen.Y) - center).Magnitude
-                            if px <= Settings.Aim.FOV and px < bestScore then
+                            if px <= Settings.Aim.FOV then
                                 if not Settings.Aim.WallCheck or isVisible(camPos, part, character) then
-                                    bestPart = part; bestScore = px
+                                    local score = byDistance and worldDist or px
+                                    if score < bestScore then
+                                        bestPart = part
+                                        bestScore = score
+                                        bestDist = worldDist
+                                    end
                                 end
                             end
                         end
@@ -271,7 +293,7 @@ local function findAimTarget(camera)
             end
         end
     end
-    return bestPart
+    return bestPart, bestScore, bestDist
 end
 
 local function isAiming()
@@ -283,11 +305,28 @@ end
 local function aimStep()
     local camera = Workspace.CurrentCamera
     if not camera then return end
-    if not isAiming() then return end
+
+    local now = os.clock()
+    local dt = now - lastAimClock
+    lastAimClock = now
+    if dt <= 0 then dt = 1 / 60 end
+
+    if not isAiming() then
+        currentTarget = nil
+        return
+    end
+
     local target = findAimTarget(camera)
+    currentTarget = target
     if not target then return end
-    local goal = CFrame.new(camera.CFrame.Position, target.Position)
-    camera.CFrame = camera.CFrame:Lerp(goal, math.clamp(Settings.Aim.Smoothing, 0.01, 1.0))
+
+    local predicted = target.Position + (target.AssemblyLinearVelocity or Vector3.zero) * Settings.Aim.Prediction
+    local goal = CFrame.new(camera.CFrame.Position, predicted)
+
+    -- suavizacao independente de framerate: converte o fator por-frame em fator por-dt
+    local s = math.clamp(Settings.Aim.Smoothing, 0.01, 1.0)
+    local alpha = math.clamp(1 - (1 - s) ^ (dt * 60), 0, 1)
+    camera.CFrame = camera.CFrame:Lerp(goal, alpha)
 end
 
 RunService:BindToRenderStep("RivalsAim", Enum.RenderPriority.Camera.Value + 1, aimStep)
@@ -295,6 +334,9 @@ RunService:BindToRenderStep("RivalsAim", Enum.RenderPriority.Camera.Value + 1, a
 -- ================= drawing infra =================
 local HAS_DRAWING = false
 pcall(function() if Drawing and Drawing.new then HAS_DRAWING = true end end)
+
+local HAS_TRIANGLE = false
+pcall(function() if HAS_DRAWING then local t = Drawing.new("Triangle"); t:Remove(); HAS_TRIANGLE = true end end)
 
 local ColBg     = Color3.fromRGB(16, 16, 20)
 local ColPanel  = Color3.fromRGB(26, 26, 32)
@@ -309,10 +351,24 @@ local ColWhite  = Color3.fromRGB(255, 255, 255)
 local ColOn     = Color3.fromRGB(120, 255, 140)
 local ColOff    = Color3.fromRGB(255, 110, 110)
 local ColSave   = Color3.fromRGB(35, 58, 45)
+local ColShadow = Color3.fromRGB(0, 0, 0)
+
+local function lerpColor(a: Color3, b: Color3, t: number): Color3
+    return Color3.new(a.R + (b.R - a.R) * t, a.G + (b.G - a.G) * t, a.B + (b.B - a.B) * t)
+end
+
+local function healthColor(frac: number): Color3
+    local low = Color3.fromRGB(255, 70, 70)
+    local mid = Color3.fromRGB(255, 210, 70)
+    local high = Color3.fromRGB(120, 255, 140)
+    if frac >= 0.5 then return lerpColor(mid, high, (frac - 0.5) * 2) end
+    return lerpColor(low, mid, frac * 2)
+end
 
 local sqPool, sqN = {}, 0
 local lnPool, lnN = {}, 0
 local txPool, txN = {}, 0
+local triPool, triN = {}, 0
 
 local function square(x, y, w, h, color, filled, thickness)
     if not HAS_DRAWING then return end
@@ -339,6 +395,15 @@ local function label(x, y, s, color, size, center)
     if not d then d = Drawing.new("Text"); txPool[txN] = d end
     d.Position = Vector2.new(x, y); d.Text = s; d.Color = color; d.Size = size or 13
     d.Center = center or false; d.Outline = true; d.ZIndex = 2; d.Visible = true
+end
+
+local function triangle(a: Vector2, b: Vector2, c: Vector2, color: Color3)
+    if not HAS_TRIANGLE then return end
+    triN += 1
+    local d = triPool[triN]
+    if not d then d = Drawing.new("Triangle"); triPool[triN] = d end
+    d.PointA = a; d.PointB = b; d.PointC = c
+    d.Color = color; d.Filled = true; d.Thickness = 1; d.ZIndex = 1; d.Visible = true
 end
 
 local function flushPool(pool, n)
@@ -386,9 +451,45 @@ local function screenBounds(camera, wMin, wMax)
     return minX, minY, maxX, maxY, anyOn
 end
 
+local function drawCornerBox(minX, minY, maxX, maxY, color)
+    local bw, bh = maxX - minX, maxY - minY
+    local len = math.clamp(math.min(bw, bh) * 0.28, 4, 16)
+    -- sombra
+    square(minX + 1, minY + 1, bw - 2, bh - 2, ColShadow, false, 1)
+    -- 4 cantos, 2 segmentos cada
+    line(minX, minY, minX + len, minY, color, 1)
+    line(minX, minY, minX, minY + len, color, 1)
+    line(maxX, minY, maxX - len, minY, color, 1)
+    line(maxX, minY, maxX, minY + len, color, 1)
+    line(minX, maxY, minX + len, maxY, color, 1)
+    line(minX, maxY, minX, maxY - len, color, 1)
+    line(maxX, maxY, maxX - len, maxY, color, 1)
+    line(maxX, maxY, maxX, maxY - len, color, 1)
+end
+
+local function drawOffscreenArrow(camera, worldPos, color)
+    local vp = camera.ViewportSize
+    local center = vp / 2
+    local s = camera:WorldToViewportPoint(worldPos)
+    local dir = Vector2.new(s.X, s.Y) - center
+    if s.Z <= 0 then dir = -dir end
+    if dir.Magnitude < 0.001 then return end
+    dir = dir.Unit
+
+    local margin = 40
+    local edgeX = center.X - margin
+    local edgeY = center.Y - margin
+    local scale = math.min(edgeX / math.max(math.abs(dir.X), 1e-4), edgeY / math.max(math.abs(dir.Y), 1e-4))
+    local tip = center + dir * scale
+    local back = tip - dir * 16
+    local perp = Vector2.new(-dir.Y, dir.X) * 9
+
+    triangle(tip, back + perp, back - perp, color)
+end
+
 local function espStep()
     if not HAS_DRAWING then return end
-    sqN = 0; lnN = 0; txN = 0
+    sqN = 0; lnN = 0; txN = 0; triN = 0
     local camera = Workspace.CurrentCamera
     local cfg = Settings.ESP
     if cfg.Enabled and camera then
@@ -403,23 +504,30 @@ local function espStep()
                         local centerWorld = (wMin + wMax) * 0.5
                         local dist = (centerWorld - camPos).Magnitude
                         if dist <= cfg.MaxDistance then
+                            local col = cfg.TeamColor and teamColor(player, ColWhite) or ColWhite
                             local minX, minY, maxX, maxY, anyOn = screenBounds(camera, wMin, wMax)
                             local bw = maxX - minX
                             local bh = maxY - minY
-                            if anyOn and bw > 0 and bh > 0 then
-                                local col = cfg.TeamColor and teamColor(player, ColWhite) or ColWhite
-                                if cfg.Boxes then
+                            local onScreen = anyOn and bw > 0 and bh > 0
+                                and maxX > 0 and minX < vp.X and maxY > 0 and minY < vp.Y
+
+                            if onScreen then
+                                if cfg.BoxStyle == "Corner" then
+                                    drawCornerBox(minX, minY, maxX, maxY, col)
+                                else
                                     square(minX, minY, bw, bh, col, false, 1)
-                                    square(minX + 1, minY + 1, bw - 2, bh - 2, Color3.fromRGB(0, 0, 0), false, 1)
+                                    square(minX + 1, minY + 1, bw - 2, bh - 2, ColShadow, false, 1)
                                 end
+
                                 if cfg.HealthBar then
                                     local frac = healthFrac(character)
                                     local barW = 3
-                                    local bx = minX - barW - 2
-                                    square(bx, minY, barW, bh, Color3.fromRGB(0, 0, 0), true, 1)
+                                    local bx = minX - barW - 3
+                                    square(bx, minY, barW, bh, ColShadow, true, 1)
                                     local hf = bh * frac
-                                    square(bx, minY + (bh - hf), barW, hf, ColOn, true, 1)
+                                    square(bx, minY + (bh - hf), barW, hf, healthColor(frac), true, 1)
                                 end
+
                                 local textY = minY - 14
                                 if cfg.Names then
                                     label(minX + bw / 2, textY, player.Name, col, 13, true)
@@ -430,13 +538,13 @@ local function espStep()
                                 end
                                 if cfg.Health then
                                     local frac = healthFrac(character)
-                                    label(minX + bw / 2, maxY + 2, string.format("%d%%", math.floor(frac * 100 + 0.5)), ColOn, 12, true)
+                                    label(minX + bw / 2, maxY + 2, string.format("%d%%", math.floor(frac * 100 + 0.5)), healthColor(frac), 12, true)
                                 end
                                 if cfg.Tracers then
-                                    local targetX = (minX + maxX) / 2
-                                    local targetY = maxY
-                                    line(vp.X / 2, vp.Y, targetX, targetY, col, 1)
+                                    line(vp.X / 2, vp.Y, (minX + maxX) / 2, maxY, col, 1)
                                 end
+                            elseif cfg.Offscreen then
+                                drawOffscreenArrow(camera, centerWorld, col)
                             end
                         end
                     end
@@ -444,7 +552,7 @@ local function espStep()
             end
         end
     end
-    flushPool(sqPool, sqN); flushPool(lnPool, lnN); flushPool(txPool, txN)
+    flushPool(sqPool, sqN); flushPool(lnPool, lnN); flushPool(txPool, txN); flushPool(triPool, triN)
 end
 
 RunService:BindToRenderStep("RivalsESP", Enum.RenderPriority.Camera.Value + 2, espStep)
@@ -466,7 +574,13 @@ local function renderFOV()
     fovCircle.Visible = Settings.Aim.Enabled and Settings.Aim.ShowFOV
     fovCircle.Radius = Settings.Aim.FOV
     fovCircle.Position = camera.ViewportSize / 2
-    if isAiming() then fovCircle.Color = ColOn else fovCircle.Color = ColWhite end
+    if currentTarget then
+        fovCircle.Color = ColOn
+    elseif isAiming() then
+        fovCircle.Color = ColAccent
+    else
+        fovCircle.Color = ColWhite
+    end
 end
 
 RunService:BindToRenderStep("RivalsFOV", Enum.RenderPriority.Camera.Value + 3, renderFOV)
@@ -541,14 +655,14 @@ local function rowCycle(y, w, label, get, set, values)
     registerHit(Menu.x + 8, y, w - 16, rowH - 4, function() set(applyCycle(get(), values, 1)) end)
 end
 
-local function rowNumber(y, w, label, get, set, small, big, minV, maxV)
+local function rowNumber(y, w, label, get, set, small, big, minV, maxV, fmt)
     rowBase(y, w, label)
     local val = get()
     local rw = 22
     local plusX  = Menu.x + w - rw - 8
     local minusX = plusX - rw - 4
     local valX   = minusX - 56
-    mText(valX + 26, y + 5, string.format("%.2f", val), ColVal, 12, true)
+    mText(valX + 26, y + 5, string.format(fmt or "%.2f", val), ColVal, 12, true)
     mSquare(minusX, y + 2, rw, rowH - 8, ColBtn, true); mText(minusX + rw / 2, y + 4, "-", ColWhite, 14, true)
     mSquare(plusX,  y + 2, rw, rowH - 8, ColBtn, true); mText(plusX + rw / 2,  y + 4, "+", ColWhite, 14, true)
     registerHit(minusX, y + 2, rw, rowH - 8, function()
@@ -579,24 +693,27 @@ local function renderTab(y, w)
         rowToggle(y, w, "Mira assistida", function() return A.Enabled end, function(v) A.Enabled = v end); y += rowH
         rowCycle (y, w, "Modo", function() return A.Mode end, function(v) A.Mode = v end, MODES); y += rowH
         rowCycle (y, w, "Parte alvo", function() return A.TargetPart end, function(v) A.TargetPart = v end, TARGET_PARTS); y += rowH
-        rowNumber(y, w, "FOV", function() return A.FOV end, function(v) A.FOV = v end, 1, 10, 1, 2000); y += rowH
+        rowCycle (y, w, "Prioridade", function() return A.Priority end, function(v) A.Priority = v end, PRIORITIES); y += rowH
+        rowNumber(y, w, "FOV", function() return A.FOV end, function(v) A.FOV = v end, 1, 10, 1, 2000, "%.0f"); y += rowH
         rowNumber(y, w, "Suavizacao", function() return A.Smoothing end, function(v) A.Smoothing = v end, 0.01, 0.05, 0.01, 1); y += rowH
-        rowNumber(y, w, "Distancia max", function() return A.MaxDistance end, function(v) A.MaxDistance = v end, 10, 100, 1, 100000); y += rowH
+        rowNumber(y, w, "Antecipacao", function() return A.Prediction end, function(v) A.Prediction = v end, 0.01, 0.05, 0, 0.5); y += rowH
+        rowNumber(y, w, "Distancia max", function() return A.MaxDistance end, function(v) A.MaxDistance = v end, 10, 100, 1, 100000, "%.0f"); y += rowH
         rowToggle(y, w, "TeamCheck", function() return A.TeamCheck end, function(v) A.TeamCheck = v end); y += rowH
         rowToggle(y, w, "WallCheck", function() return A.WallCheck end, function(v) A.WallCheck = v end); y += rowH
         rowToggle(y, w, "Circulo FOV", function() return A.ShowFOV end, function(v) A.ShowFOV = v end); y += rowH
     elseif Menu.tab == "ESP" then
         local E = Settings.ESP
         rowToggle(y, w, "ESP", function() return E.Enabled end, function(v) E.Enabled = v end); y += rowH
-        rowToggle(y, w, "Caixas", function() return E.Boxes end, function(v) E.Boxes = v end); y += rowH
+        rowCycle (y, w, "Estilo caixa", function() return E.BoxStyle end, function(v) E.BoxStyle = v end, BOXSTYLES); y += rowH
         rowToggle(y, w, "Nomes", function() return E.Names end, function(v) E.Names = v end); y += rowH
         rowToggle(y, w, "Distancia", function() return E.Distance end, function(v) E.Distance = v end); y += rowH
         rowToggle(y, w, "Vida %", function() return E.Health end, function(v) E.Health = v end); y += rowH
         rowToggle(y, w, "Barra de vida", function() return E.HealthBar end, function(v) E.HealthBar = v end); y += rowH
         rowToggle(y, w, "Tracers", function() return E.Tracers end, function(v) E.Tracers = v end); y += rowH
+        rowToggle(y, w, "Setas fora da tela", function() return E.Offscreen end, function(v) E.Offscreen = v end); y += rowH
         rowToggle(y, w, "Cor do time", function() return E.TeamColor end, function(v) E.TeamColor = v end); y += rowH
         rowToggle(y, w, "TeamCheck", function() return E.TeamCheck end, function(v) E.TeamCheck = v end); y += rowH
-        rowNumber(y, w, "Distancia max", function() return E.MaxDistance end, function(v) E.MaxDistance = v end, 10, 100, 1, 100000); y += rowH
+        rowNumber(y, w, "Distancia max", function() return E.MaxDistance end, function(v) E.MaxDistance = v end, 10, 100, 1, 100000, "%.0f"); y += rowH
     elseif Menu.tab == "Binds" then
         for _, name in ipairs(BIND_NAMES) do
             rowBind(y, w, name); y += rowH
@@ -623,7 +740,6 @@ local function renderMenu()
         local w = Menu.w
         local headerH = 30
         local tabH = 24
-        -- header
         mSquare(Menu.x, Menu.y, w, headerH, ColHeader, true)
         mSquare(Menu.x + 1, Menu.y + headerH - 2, w - 2, 2, ColAccent, true)
         mText(Menu.x + 12, Menu.y + 8, "RIVALS", ColAccent, 15)
@@ -633,7 +749,6 @@ local function renderMenu()
         registerHit(closeX, Menu.y + 5, 20, 20, function() Menu.open = false end)
         registerHit(Menu.x, Menu.y, w - 28, headerH, function() Menu.drag = true; local m = mousePos(); Menu.dragX = m.X - Menu.x; Menu.dragY = m.Y - Menu.y end)
 
-        -- tabs
         local ty = Menu.y + headerH
         local tabW = w / #TABS
         mSquare(Menu.x, ty, w, tabH, ColBg, true)
