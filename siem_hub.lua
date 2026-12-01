@@ -12,6 +12,41 @@ local HttpService      = game:GetService("HttpService")
 local LocalPlayer = Players.LocalPlayer
 while not LocalPlayer do task.wait(0.1); LocalPlayer = Players.LocalPlayer end
 
+-- ================= key gate =================
+-- Ative depois de subir o keygen e gerar sua key.
+local KEY_GATE = {
+    enabled = false,                      -- mude pra true quando o backend estiver no ar
+    api     = "http://127.0.0.1:3000",     -- endereco do keygen/server.js
+    key     = "",                         -- cole aqui a key gerada
+}
+
+if KEY_GATE.enabled then
+    local function clientHwid()
+        local ok, id = pcall(function()
+            if get_hwid then return get_hwid() end
+            if gethwid then return gethwid() end
+            return game:GetService("RbxAnalyticsService"):GetClientId()
+        end)
+        return ok and tostring(id) or "nodev"
+    end
+
+    local function validateKey()
+        if KEY_GATE.key == "" then return false, "key vazia" end
+        local ok, res = pcall(function()
+            return game:HttpGet(KEY_GATE.api .. "/api/validate?key=" .. KEY_GATE.key .. "&hwid=" .. clientHwid())
+        end)
+        if not ok then return false, "backend offline" end
+        local dok, data = pcall(function() return HttpService:JSONDecode(res) end)
+        if not dok or type(data) ~= "table" then return false, "resposta invalida" end
+        return data.valid == true, data.reason
+    end
+
+    local valid, reason = validateKey()
+    if not valid then
+        error("[siem_hub] acesso negado: " .. tostring(reason))
+    end
+end
+
 local CONFIG_PATH = "rivals_menu.json"
 local CONFIG_VERSION = 2
 

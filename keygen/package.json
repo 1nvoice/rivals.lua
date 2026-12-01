@@ -1,0 +1,12 @@
+{
+  "name": "siem-keygen",
+  "version": "1.0.0",
+  "description": "Backend de keys para o siem_hub (ativacao, HWID bind, validacao)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2"
+  }
+}
