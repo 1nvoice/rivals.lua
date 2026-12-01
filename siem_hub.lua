@@ -428,7 +428,22 @@ end
 RunService:BindToRenderStep("RivalsFOV", Enum.RenderPriority.Camera.Value + 3, renderFOV)
 
 -- ================= menu =================
-local Menu = { open = false, x = 60, y = 60, w = 300, rowH = 24, drag = false, dragX = 0, dragY = 0, tab = "Mira", }
+    Binds = {
+        Menu             = "RightShift",
+        Aim              = "E",              -- tecla do aimlock (Hold)
+        ToggleAim        = "P",              -- ligar/desligar (modo Toggle)
+        ToggleAimAssist  = "F1",
+        ToggleESP        = "F2",
+        Save             = "F3",
+    },"oldString">
+    Binds = {
+        Menu             = "Insert",
+        Aim              = "MouseButton2",   -- segurar (modo Hold)
+        ToggleAim        = "P",              -- ligar/desligar (modo Toggle)
+        ToggleAimAssist  = "F1",
+        ToggleESP        = "F2",
+        Save             = "F3",
+    },
 local captureBind = nil
 
 local mSq, mSqN = {}, 0
