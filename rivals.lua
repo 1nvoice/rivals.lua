@@ -106,7 +106,7 @@ local Defaults = {
         MaxDistance       = 1000.0,            -- studs
         MaxDistanceSlack  = 150.0,             -- keep lock slack studs
         TeamCheck         = true,
-        WallCheck         = true,
+        WallCheck         = false,             -- atras de parede tambem
         ShowFOV           = true,
         -- sticky aimlock
         Sticky            = true,
@@ -116,7 +116,7 @@ local Defaults = {
         -- method
         Method            = "Camera",          -- "Camera" | "Mouse" | "Both"
         MouseScale        = 1.0,               -- mousemoverel factor
-        CameraCFrameHook  = true,              -- reaplica apos camera reset
+        CameraCFrameHook  = false,             -- off evita spin; on = reaplica apos reset
         -- aim key fallback internals (bind lives in Binds)
         SnapWithin        = 8.0,               -- px: force snap
     },
@@ -457,14 +457,19 @@ end
 
 local function applyCameraAim(camera, targetPart)
     if not targetPart then return end
+    if not targetPart.Parent or not targetPart:IsA("BasePart") then return end
     local targetPos = targetPart.Position
-    local goal = CFrame.new(camera.CFrame.Position, targetPos)
-    local px = pxFromCenter(camera, (function()
-        local s = camera:WorldToViewportPoint(targetPos); return s
-    end)())
+    local camPos = camera.CFrame.Position
+    -- avoid CFrame.new(camPos, camPos) / zero-length look direction spinning
+    if (targetPos - camPos).Magnitude < 0.05 then return end
+
+    local goal = CFrame.new(camPos, targetPos)
+    local screen = camera:WorldToViewportPoint(targetPos)
+    local px = pxFromCenter(camera, screen)
 
     local smooth = clampNum(Settings.Aim.Smoothing, 0.01, 1.0)
     if px <= Settings.Aim.SnapWithin then smooth = 1.0 end   -- hard stick near center
+
     camera.CFrame = camera.CFrame:Lerp(goal, smooth)
 end
 
